@@ -81,6 +81,34 @@ class IntegrityTest extends TestCase
         $this->artisan('parqbridge:export-all --disk=refused')->assertFailed();
     }
 
+    public function test_short_and_modified_uploads_are_rejected(): void
+    {
+        $disk = new class(Storage::disk('exports'))
+        {
+            public bool $truncate = true;
+
+            public function __construct(private $local) {}
+
+            public function __call($method, $args)
+            {
+                return $this->local->$method(...$args);
+            }
+
+            public function writeStream($path, $resource)
+            {
+                $contents = stream_get_contents($resource);
+                $contents[0] = 'X';
+
+                return $this->local->put($path, $this->truncate ? substr($contents, 0, -1) : $contents);
+            }
+        };
+        Storage::set('modified', $disk);
+        $this->artisan('parqbridge:export sample --disk=modified')->assertFailed();
+        $disk->truncate = false;
+        $this->artisan('parqbridge:export sample --disk=modified')->assertFailed();
+        $this->assertEmpty($disk->allFiles());
+    }
+
     public function test_writer_failures_and_resource_limits(): void
     {
         $this->artisan('parqbridge:export sample --limit=0')->assertFailed();

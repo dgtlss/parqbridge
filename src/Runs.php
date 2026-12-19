@@ -154,7 +154,8 @@ final class Runs
             $this->save($run, ['expires' => time() + $o['timeout'] + 90]);
         };
         try {
-            if (($run->attempts === 1 || $run->stage === 'publish' || ($s['generation'] > 0 && ($s['verified_generation'] ?? 0) !== $s['generation'])) && ! empty($s['parts']) && ! isset($s['compacted_from'])) {
+            $resuming = ($s['verified_generation'] ?? 0) !== $s['generation'];
+            if (($resuming || $run->stage === 'publish') && $s['parts'] && ! isset($s['compacted_from'])) {
                 foreach ($s['parts'] as $part) {
                     $heartbeat();
                     Storage::check(Storage::disk($o['disk']), $part, $o['verify_upload']);

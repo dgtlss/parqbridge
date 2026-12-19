@@ -14,6 +14,17 @@ use ParqBridge\Runs;
 
 class ManagementTest extends TestCase
 {
+    public function test_null_and_reserved_partition_values_are_distinct(): void
+    {
+        DB::table('sample')->where('id', 1)->update(['region' => null]);
+        DB::table('sample')->where('id', 2)->update(['region' => '__NULL__']);
+        $result = app(Exporter::class)->export('sample', ['partition_by' => 'region', 'part_rows' => 10]);
+        $totals = app(Datasets::class)->inspect($result['id'])['partitions'];
+        $this->assertSame(1, $totals['region=__NULL__/']['rows']);
+        $this->assertSame(1, $totals['region=%5F_NULL__/']['rows']);
+        $this->assertSame(5, array_sum(array_column($totals, 'rows')));
+    }
+
     public function test_schedule_is_registered_with_overlap_protection(): void
     {
         config(['parqbridge.profiles.nightly' => ['table' => 'sample', 'schedule' => '30 1 * * *']]);
