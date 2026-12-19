@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 — Unreleased
+## 2.0.0 — 2026-12-19
 
 - Preserve empty strings, literal Base64-looking text, NULL values and raw bytes. Validate encoding, column types, row counts, checksums and storage results. Clean up conversion scratch files on failure.
 - Stream record batches to PyArrow or DuckDB. Use stable keyset pagination, selected columns, bound filters, multiple connections and optional schema overrides.

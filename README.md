@@ -2,17 +2,16 @@
 
 Export a database table to an Apache Parquet file on a Laravel Storage disk. For repeat deliveries, ParqBridge can queue bounded parts, partition them by date or column and publish a manifest after verification.
 
-**2.x development branch** · PHP 8.3+ with Laravel 12, PHP 8.4+ with Laravel 13 · Python 3.10+ with PyArrow
+**Version 2.0.0** · PHP 8.3+ with Laravel 12, PHP 8.4+ with Laravel 13 · Python 3.10+ with PyArrow
 
 [Upgrade from 1.2](docs/upgrade.md) · [Benchmarks](docs/benchmarks.md) · [Example reader](examples/read.py)
 
 ## Try a single export
 
-In a Laravel application, point Composer to your local v2 checkout. Adjust the directory as needed.
+Run these commands in a Laravel application with a configured database. If you're upgrading, read the [migration guide](docs/upgrade.md) first.
 
 ```sh
-composer config repositories.parqbridge path "$HOME/Packages/parqbridge"
-composer require 'dgtlss/parqbridge:2.x-dev'
+composer require 'dgtlss/parqbridge:^2.0'
 php artisan vendor:publish --tag=parqbridge-config
 php artisan parqbridge:setup --python=python3 --duckdb --write-env
 php artisan parqbridge:doctor
