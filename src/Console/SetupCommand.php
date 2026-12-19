@@ -2,90 +2,50 @@
 
 namespace ParqBridge\Console;
 
-use Illuminate\Console\Command;
+use Symfony\Component\Process\Process;
 
 class SetupCommand extends Command
 {
-    protected $signature = 'parqbridge:setup {--python=} {--venv=} {--no-venv} {--write-env} {--upgrade} {--dry-run}';
-    protected $description = 'Set up the ParqBridge Apache Parquet backend (create venv and install PyArrow).';
+    protected $signature = 'parqbridge:setup {--python=} {--venv=} {--no-venv} {--write-env} {--upgrade} {--duckdb} {--dry-run}';
+
+    protected $description = 'Prepare a Python environment for Parquet conversion';
 
     public function handle(): int
     {
-        $python = (string) ($this->option('python') ?: config('parqbridge.pyarrow_python', 'python3'));
-        $useVenv = !$this->option('no-venv');
-        $dryRun = (bool) $this->option('dry-run');
-        $writeEnv = (bool) $this->option('write-env');
-        $upgrade = (bool) $this->option('upgrade');
-
-        $basePath = function_exists('base_path') ? base_path() : getcwd();
-        $venvPath = (string) ($this->option('venv') ?: ($basePath . DIRECTORY_SEPARATOR . 'parqbridge-venv'));
-        $isWindows = strtoupper(substr(PHP_OS, 0, 3)) === 'WIN';
-
-        $commands = [];
-        if ($useVenv) {
-            $commands[] = sprintf('%s -m venv %s', escapeshellarg($python), escapeshellarg($venvPath));
-            $pip = $isWindows ? $venvPath . '\\Scripts\\pip.exe' : $venvPath . '/bin/pip';
-            $py = $isWindows ? $venvPath . '\\Scripts\\python.exe' : $venvPath . '/bin/python';
-        } else {
-            $pip = $isWindows ? 'pip' : 'pip3';
-            $py = $python;
-        }
-
-        if ($upgrade) {
-            $commands[] = sprintf('%s install --upgrade pip', escapeshellarg($pip));
-        }
-        $commands[] = sprintf('%s install pyarrow', escapeshellarg($pip));
-        $commands[] = sprintf('%s -c %s', escapeshellarg($py), escapeshellarg('import pyarrow, pyarrow.parquet as pq; print(pyarrow.__version__)'));
-
-        $this->info('ParqBridge backend setup plan:');
-        $this->line('- Python executable: ' . $python);
-        if ($useVenv) {
-            $this->line('- Virtualenv path: ' . $venvPath);
-        } else {
-            $this->line('- Using global/site Python environment');
-        }
-
-        if ($dryRun) {
-            $this->line('Commands to execute:');
-            foreach ($commands as $c) { $this->line($c); }
-            $this->line('Dry run only. No changes made.');
-            return self::SUCCESS;
-        }
-
-        try {
-            foreach ($commands as $cmd) {
-                $this->runShell($cmd);
+        return $this->attempt(function () {
+            $python = $this->option('python') ?: config('parqbridge.pyarrow_python', 'python3');
+            $venv = $this->option('venv') ?: base_path('parqbridge-venv');
+            $steps = [];
+            if (! $this->option('no-venv')) {
+                $steps[] = [$python, '-m', 'venv', $venv];
+                $python = $venv.(PHP_OS_FAMILY === 'Windows' ? '/Scripts/python.exe' : '/bin/python');
             }
-        } catch (\Throwable $e) {
-            $this->error('Setup failed: ' . $e->getMessage());
-            return self::FAILURE;
-        }
+            $duck = $this->option('duckdb') || config('parqbridge.writer') === 'duckdb';
+            $steps[] = array_values(array_filter([$python, '-m', 'pip', 'install', $this->option('upgrade') ? '--upgrade' : null, 'pyarrow>=21', $duck ? 'duckdb>=1.4' : null]));
+            $steps[] = [$python, '-c', 'import pyarrow.parquet'.($duck ? ', duckdb' : '')];
+            foreach ($steps as $step) {
+                $process = new Process($step);
+                $this->line($process->getCommandLine());
+                if (! $this->option('dry-run')) {
+                    $process->setTimeout(600)->mustRun();
+                }
+            }
+            if (! $this->option('dry-run') && $this->option('write-env')) {
+                $path = app()->environmentFilePath();
+                $env = file_get_contents($path);
+                if (preg_match('/^PARQBRIDGE_(?:PYTHON|WRITER)=/m', $env)) {
+                    throw new \RuntimeException('Existing ParqBridge settings found. Update them manually.');
+                }
+                if (preg_match('/[\r\n"]/', $python)) {
+                    throw new \InvalidArgumentException('Invalid executable path.');
+                }
+                $driver = $duck ? 'duckdb' : 'pyarrow';
+                if (! file_put_contents($path, "\nPARQBRIDGE_PYTHON=\"$python\"\nPARQBRIDGE_WRITER=$driver\n", FILE_APPEND | LOCK_EX)) {
+                    throw new \RuntimeException('Cannot update environment.');
+                }
+            }
 
-        if ($writeEnv && function_exists('base_path')) {
-            $envPath = base_path('.env');
-            $pyPathForEnv = $useVenv ? ($isWindows ? $venvPath . '\\Scripts\\python.exe' : $venvPath . '/bin/python') : $python;
-            $lines = "\nPARQBRIDGE_PYTHON=\"{$pyPathForEnv}\"\nPARQBRIDGE_WRITER=pyarrow\n";
-            @file_put_contents($envPath, $lines, FILE_APPEND);
-            $this->info("Appended PARQBRIDGE_PYTHON and PARQBRIDGE_WRITER to .env");
-        }
-
-        $this->info('ParqBridge backend is ready.');
-        return self::SUCCESS;
-    }
-
-    private function runShell(string $cmd): void
-    {
-        $descriptorSpec = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-        $proc = proc_open($cmd, $descriptorSpec, $pipes, null, null, ['bypass_shell' => false]);
-        if (!is_resource($proc)) {
-            throw new \RuntimeException('Failed to start process');
-        }
-        $stdout = stream_get_contents($pipes[1]);
-        $stderr = stream_get_contents($pipes[2]);
-        foreach ($pipes as $p) { if (is_resource($p)) fclose($p); }
-        $status = proc_close($proc);
-        if ($status !== 0) {
-            throw new \RuntimeException("Command failed (exit {$status}). STDERR: {$stderr} STDOUT: {$stdout}");
-        }
+            return self::SUCCESS;
+        });
     }
 }

@@ -2,84 +2,57 @@
 
 namespace ParqBridge\Console;
 
-use Illuminate\Console\Command;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use ParqBridge\Exporter;
+use ParqBridge\Run;
+use ParqBridge\Runs;
+use ParqBridge\Schema\SchemaInferrer;
 
 class ExportAllTablesCommand extends Command
 {
-    protected $signature = 'parqbridge:export-all {--disk=} {--output=} {--exclude=} {--include=}';
-    protected $description = 'Export all database tables to Parquet files into a single folder on the chosen disk.';
+    protected $signature = 'parqbridge:export-all {--include=} {--exclude=} {--disk=} {--output=} {--connection=} {--managed} {--queue=} {--retry-failed=} {--dry-run}';
 
-    public function handle(): int
+    protected $description = 'Export selected tables, reporting failures per table';
+
+    public function handle(Exporter $exporter, Runs $runs): int
     {
-        $disk = (string) ($this->option('disk') ?: config('parqbridge.disk'));
-        $rootOutput = (string) ($this->option('output') ?: config('parqbridge.output_directory'));
-
-        $include = $this->mergeWithConfig('include');
-        $exclude = $this->mergeWithConfig('exclude');
-
-        $tables = $this->getTables();
-        if (!empty($include)) {
-            $tables = array_values(array_intersect($tables, $include));
-        }
-        if (!empty($exclude)) {
-            $tables = array_values(array_diff($tables, $exclude));
-        }
-
-        if (empty($tables)) {
-            $this->warn('No tables to export.');
-            return self::SUCCESS;
-        }
-
-        $subdir = now()->format('Ymd_His');
-        $finalOutput = trim($rootOutput, '/').'/'.$subdir;
-
-        $this->info('Exporting '.count($tables).' tables to folder: '.$finalOutput.' on disk '.$disk);
-
-        $ok = 0; $fail = 0;
-        foreach ($tables as $t) {
-            $exit = $this->call('parqbridge:export', [
-                'table' => $t,
-                '--output' => $finalOutput,
-                '--disk' => $disk,
-            ]);
-            if ($exit === self::SUCCESS) {
-                $ok++;
+        return $this->attempt(function () use ($exporter, $runs) {
+            $retry = $this->option('retry-failed');
+            $connection = $this->option('connection') ?: config('parqbridge.connection');
+            $batch = $retry ?: (string) Str::uuid();
+            $root = trim($this->option('output') ?: config('parqbridge.output_directory'), '/').'/'.$batch;
+            if ($retry) {
+                if ($this->option('dry-run')) {
+                    throw new \InvalidArgumentException('Retry cannot be combined with dry-run.');
+                }
+                $targets = Run::where('batch', $retry)->where('status', 'failed')->pluck('source', 'id')->all();
             } else {
-                $fail++;
+                $list = fn ($key) => $this->csv($this->option($key)) ?: config("parqbridge.export.$key", []);
+                $tables = SchemaInferrer::tables($connection);
+                $include = $list('include');
+                if (array_diff($include, $tables)) {
+                    throw new \InvalidArgumentException('Unknown included table.');
+                }
+                $targets = array_diff($include ? array_intersect($tables, $include) : $tables, $list('exclude'));
             }
-        }
+            $this->info("Batch $batch");
+            $failed = 0;
+            foreach ($targets as $id => $table) {
+                $this->line($table);
+                $failed += $this->attempt(function () use ($retry, $id, $runs, $table, $root, $batch, $connection, $exporter) {
+                    return $this->reportResult($retry ? $runs->resume($id, $this->queueName()) : $exporter->export($table, [
+                        'batch' => $batch, 'output' => $root, 'connection' => $connection ?: config('database.default'),
+                        'disk' => $this->option('disk') ?: config('parqbridge.disk'),
+                        'dry_run' => $this->option('dry-run'), 'queue' => $this->queueName(), 'managed' => $this->option('managed'),
+                    ]));
+                });
+            }
+            $this->line(count($targets)." tables, $failed failed.");
+            if (! $retry) {
+                $this->line($root);
+            }
 
-        $this->line("Completed. Success: {$ok}, Failed: {$fail}. Folder: {$finalOutput}");
-        $this->line($finalOutput);
-        return $fail === 0 ? self::SUCCESS : self::FAILURE;
-    }
-
-    private function parseCsvOption(string $name): array
-    {
-        $raw = (string) ($this->option($name) ?: '');
-        if ($raw === '') return [];
-        return array_values(array_filter(array_map(fn($v) => trim($v), explode(',', $raw)), fn($v) => $v !== ''));
-    }
-
-    private function mergeWithConfig(string $name): array
-    {
-        $fromConfig = config("parqbridge.export.{$name}", []);
-        $fromCommand = $this->parseCsvOption($name);
-        
-        // Command line options override config
-        return !empty($fromCommand) ? $fromCommand : $fromConfig;
-    }
-
-    private function getTables(): array
-    {
-        $driver = DB::getDriverName();
-        return match ($driver) {
-            'mysql', 'mariadb' => collect(DB::select('SHOW TABLES'))->map(fn($r) => array_values((array)$r)[0])->all(),
-            'pgsql' => collect(DB::select("SELECT tablename FROM pg_tables WHERE schemaname = 'public'"))->pluck('tablename')->all(),
-            'sqlite' => collect(DB::select("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"))->pluck('name')->all(),
-            'sqlsrv' => collect(DB::select("SELECT table_name FROM information_schema.tables WHERE table_type = 'BASE TABLE'"))->pluck('table_name')->all(),
-            default => throw new \RuntimeException("Unsupported driver: {$driver}"),
-        };
+            return $failed ? self::FAILURE : self::SUCCESS;
+        });
     }
 }

@@ -1,0 +1,7 @@
+/vendor/
+/composer.lock
+/.venv/
+/.phpunit*
+__pycache__/
+/tests/storage/
+/tests/*.sqlite

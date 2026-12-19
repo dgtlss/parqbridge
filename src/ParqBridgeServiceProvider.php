@@ -2,9 +2,12 @@
 
 namespace ParqBridge;
 
+use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
+use ParqBridge\Console\Operations;
 
-class ParqBridgeServiceProvider extends ServiceProvider
+final class ParqBridgeServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
@@ -13,20 +16,33 @@ class ParqBridgeServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        // Guard for minimal containers used in tests where runningInConsole isn't available
-        if (method_exists($this->app, 'runningInConsole') && $this->app->runningInConsole()) {
-            if (function_exists('config_path')) {
-                $this->publishes([
-                    __DIR__.'/../config/parqbridge.php' => config_path('parqbridge.php'),
-                ], 'parqbridge-config');
+        if (config('parqbridge.dashboard.enabled')) {
+            $this->loadViewsFrom(__DIR__.'/../resources/views', 'parqbridge');
+            if (! $this->app->routesAreCached()) {
+                Route::get(config('parqbridge.dashboard.path', 'parqbridge'), Dashboard::class)
+                    ->middleware(config('parqbridge.dashboard.middleware', ['web', 'auth', 'can:viewParqBridge']))
+                    ->name('parqbridge.dashboard');
             }
-
-            $this->commands([
-                \ParqBridge\Console\ExportTableCommand::class,
-                \ParqBridge\Console\ListTablesCommand::class,
-                \ParqBridge\Console\SetupCommand::class,
-                \ParqBridge\Console\ExportAllTablesCommand::class,
-            ]);
         }
+        if (! $this->app->runningInConsole()) {
+            return;
+        }
+        $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
+            foreach (config('parqbridge.profiles', []) as $name => $profile) {
+                if (empty($profile['schedule'])) {
+                    continue;
+                }
+                if (! preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/D', $name)) {
+                    throw new \InvalidArgumentException('Invalid scheduled profile name.');
+                }
+                $schedule->command('parqbridge:run', [$name])->cron($profile['schedule'])->withoutOverlapping();
+            }
+        });
+        $this->publishes([__DIR__.'/../config/parqbridge.php' => config_path('parqbridge.php')], 'parqbridge-config');
+        $this->publishes([__DIR__.'/../database/migrations' => database_path('migrations')], 'parqbridge-migrations');
+        $this->commands([
+            Console\ListTablesCommand::class, Console\ExportTableCommand::class, Console\ExportAllTablesCommand::class, Console\SetupCommand::class,
+            ...array_map(fn ($name) => new Operations($name), array_keys(Operations::COMMANDS)),
+        ]);
     }
 }
