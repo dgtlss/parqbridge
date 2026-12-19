@@ -72,13 +72,13 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python3 -m pip install 'pyarrow>=21' 'duckdb>=1.4' pyftpdlib
+      - run: python3 -m pip install 'pyarrow>=21' 'duckdb>=1.4' pyftpdlib 'moto[server]==5.2.7'
       - run: composer update --prefer-dist -n
       - name: Test real databases and remote filesystems
         run: |
-          docker run -d -p 127.0.0.1:9000:9000 minio/minio:latest server /data
+          moto_server -H 127.0.0.1 -p 9000 &
           mkdir "$RUNNER_TEMP/ftp"
           python3 -m pyftpdlib -i 127.0.0.1 -p 42192 -u test -P testing -w -d "$RUNNER_TEMP/ftp" &
-          curl --retry 10 --retry-connrefused --retry-delay 2 --fail http://127.0.0.1:9000/minio/health/live
+          curl --retry 10 --retry-connrefused --retry-delay 2 --fail --silent --show-error http://127.0.0.1:9000/ -o /dev/null
           vendor/bin/phpunit --filter ServicesTest
       - run: php benchmarks/export.php 100000 pyarrow
